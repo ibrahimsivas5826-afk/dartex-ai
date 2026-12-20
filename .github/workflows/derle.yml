@@ -76,11 +76,17 @@ jobs:
             echo "::warning::KEY_PASS gizli anahtari eklenmemis; bu derleme yayinlanmayacak (sadece deneme)."
             echo "yayin=hayir" >> "$GITHUB_OUTPUT"
           else
-            openssl enc -d -aes-256-cbc -pbkdf2 -in anahtar/dartex-ai.jks.enc -out ~/.android/debug.keystore -pass env:KEY_PASS
+            KEY_PASS="$(printf '%s' "$KEY_PASS" | tr -d '[:space:]')"
+            export KEY_PASS
+            if ! openssl enc -d -aes-256-cbc -pbkdf2 -in anahtar/dartex-ai.jks.enc -out ~/.android/debug.keystore -pass env:KEY_PASS 2> imza.log; then
+              echo "gizli anahtar uzunlugu: ${#KEY_PASS}" >> imza.log
+              exit 1
+            fi
+            keytool -list -keystore ~/.android/debug.keystore -storepass android > /dev/null 2>> imza.log || { echo "anahtar dosyasi acilamadi" >> imza.log; exit 1; }
             echo "yayin=evet" >> "$GITHUB_OUTPUT"
           fi
 
-      - name: APK ve Windows derle
+      - name: APK derle
         run: flutter build apk --release --target-platform android-arm64 --build-number=${{ github.run_number }} --build-name=1.0.${{ github.run_number }} --dart-define=BUILD=${{ github.run_number }} 2>&1 | tee derleme.log; exit ${PIPESTATUS[0]}
 
       - uses: actions/upload-artifact@v4
@@ -102,7 +108,7 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          { echo "calisma: ${{ github.run_number }}"; echo "--- pub get (son)"; tail -c 6000 pubget.log 2>/dev/null; echo "--- analiz (son)"; tail -c 24000 analiz.log 2>/dev/null; echo "--- derleme (son)"; tail -c 30000 derleme.log 2>/dev/null; } > hata.txt || true
+          { echo "calisma: ${{ github.run_number }}"; echo "--- pub get (son)"; tail -c 6000 pubget.log 2>/dev/null; echo "--- analiz (son)"; tail -c 24000 analiz.log 2>/dev/null; echo "--- imza (son)"; tail -c 2000 imza.log 2>/dev/null; echo "--- derleme (son)"; tail -c 30000 derleme.log 2>/dev/null; } > hata.txt || true
           gh release delete hata-kaydi -y --cleanup-tag || true
           gh release create hata-kaydi --prerelease --title "Hata kaydi" --notes-file hata.txt
 
