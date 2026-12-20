@@ -57,6 +57,13 @@ jobs:
                   t = t.replace('defaultConfig {', 'defaultConfig {\n        ndk { abiFilters "arm64-v8a" }', 1)
               open(g, 'w', encoding='utf-8').write(t)
               print(g)
+          # Eski eklentiler (file_picker vb.) android-34 ile derleniyor; hepsini 36'ya cek
+          if glob.glob('android/build.gradle.kts'):
+              open('android/build.gradle.kts', 'a', encoding='utf-8').write(open('ci/duzelt.gradle.kts', encoding='utf-8').read())
+              print('kts yamandi')
+          elif glob.glob('android/build.gradle'):
+              open('android/build.gradle', 'a', encoding='utf-8').write(open('ci/duzelt.gradle', encoding='utf-8').read())
+              print('groovy yamandi')
           PY
           cat android/app/src/main/AndroidManifest.xml
           grep -n "minSdk\|abiFilters" android/app/build.gradle*

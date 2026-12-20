@@ -1,0 +1,7 @@
+
+subprojects {
+    def duzelt = {
+        try { project.android.compileSdkVersion 36 } catch (Exception e) { println("compileSdk degistirilemedi: " + project.name) }
+    }
+    if (project.state.executed) { duzelt() } else { project.afterEvaluate { duzelt() } }
+}
