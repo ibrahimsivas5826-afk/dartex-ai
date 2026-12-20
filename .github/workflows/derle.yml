@@ -1,0 +1,167 @@
+name: APK ve Windows derle
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Surum bilgisi
+        run: flutter --version
+
+      - name: Android klasorunu olustur
+        run: |
+          flutter create --platforms=android --org com.dartex --project-name dartex_ai "$RUNNER_TEMP/tmpapp"
+          cp -r "$RUNNER_TEMP/tmpapp/android" ./android
+          for d in mdpi hdpi xhdpi xxhdpi xxxhdpi; do cp assets/icon/mipmap-$d/ic_launcher.png android/app/src/main/res/mipmap-$d/ic_launcher.png; done
+          python3 - <<'PY'
+          import re, glob
+          p = 'android/app/src/main/AndroidManifest.xml'
+          s = open(p, encoding='utf-8').read()
+          s = re.sub(r'android:label="[^"]*"', 'android:label="Dartex AI"', s, count=1)
+          izin = ('<uses-permission android:name="android.permission.INTERNET"/>\n'
+                  '    <uses-permission android:name="android.permission.RECORD_AUDIO"/>\n'
+                  '    <queries>\n'
+                  '        <intent><action android:name="android.intent.action.VIEW"/><data android:scheme="https"/></intent>\n'
+                  '        <intent><action android:name="android.intent.action.TTS_SERVICE"/></intent>\n'
+                  '    </queries>\n'
+                  '    <application android:largeHeap="true"')
+          s = s.replace('<application', izin, 1)
+          open(p, 'w', encoding='utf-8').write(s)
+          for g in glob.glob('android/app/build.gradle*'):
+              t = open(g, encoding='utf-8').read()
+              t = t.replace('minSdk = flutter.minSdkVersion', 'minSdk = 26')
+              t = t.replace('minSdkVersion flutter.minSdkVersion', 'minSdkVersion 26')
+              if g.endswith('.kts'):
+                  t = t.replace('defaultConfig {', 'defaultConfig {\n        ndk { abiFilters += listOf("arm64-v8a") }', 1)
+              else:
+                  t = t.replace('defaultConfig {', 'defaultConfig {\n        ndk { abiFilters "arm64-v8a" }', 1)
+              open(g, 'w', encoding='utf-8').write(t)
+              print(g)
+          PY
+          cat android/app/src/main/AndroidManifest.xml
+          grep -n "minSdk\|abiFilters" android/app/build.gradle*
+
+      - run: flutter pub get 2>&1 | tee pubget.log; exit ${PIPESTATUS[0]}
+
+      - name: Kod kontrolu
+        run: flutter analyze --no-fatal-infos --no-fatal-warnings lib 2>&1 | tee analiz.log; exit ${PIPESTATUS[0]}
+
+      - name: Sabit imza anahtarini yerlestir
+        id: imza
+        env:
+          KEY_PASS: ${{ secrets.KEY_PASS }}
+        run: |
+          mkdir -p ~/.android
+          if [ -z "$KEY_PASS" ]; then
+            echo "::warning::KEY_PASS gizli anahtari eklenmemis; bu derleme yayinlanmayacak (sadece deneme)."
+            echo "yayin=hayir" >> "$GITHUB_OUTPUT"
+          else
+            openssl enc -d -aes-256-cbc -pbkdf2 -in anahtar/dartex-ai.jks.enc -out ~/.android/debug.keystore -pass env:KEY_PASS
+            echo "yayin=evet" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: APK ve Windows derle
+        run: flutter build apk --release --target-platform android-arm64 --build-number=${{ github.run_number }} --build-name=1.0.${{ github.run_number }} --dart-define=BUILD=${{ github.run_number }} 2>&1 | tee derleme.log; exit ${PIPESTATUS[0]}
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dartex-ai-apk
+          path: build/app/outputs/flutter-apk/app-release.apk
+
+      - name: Sabit indirme baglantisina koy
+        if: steps.imza.outputs.yayin == 'evet'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          cp build/app/outputs/flutter-apk/app-release.apk dartex-ai.apk
+          gh release delete son-surum -y --cleanup-tag || true
+          gh release create son-surum dartex-ai.apk --title "Dartex AI - son sürüm" --notes "Otomatik derlenen son APK. surum:${{ github.run_number }}" --latest
+
+      - name: Hata kaydini yayinla
+        if: failure()
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          { echo "calisma: ${{ github.run_number }}"; echo "--- pub get (son)"; tail -c 6000 pubget.log 2>/dev/null; echo "--- analiz (son)"; tail -c 24000 analiz.log 2>/dev/null; echo "--- derleme (son)"; tail -c 30000 derleme.log 2>/dev/null; } > hata.txt || true
+          gh release delete hata-kaydi -y --cleanup-tag || true
+          gh release create hata-kaydi --prerelease --title "Hata kaydi" --notes-file hata.txt
+
+  windows:
+    needs: build
+    runs-on: windows-latest
+    timeout-minutes: 60
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Windows klasorunu olustur
+        shell: bash
+        run: |
+          flutter config --enable-windows-desktop
+          flutter create --platforms=windows --org com.dartex --project-name dartex_ai "$RUNNER_TEMP/tmpwin"
+          cp -r "$RUNNER_TEMP/tmpwin/windows" ./windows
+
+      - name: Paketleri al
+        shell: bash
+        run: flutter pub get 2>&1 | tee pubget-win.log; exit ${PIPESTATUS[0]}
+
+      - name: Windows derle
+        shell: bash
+        run: flutter build windows --release --build-number=${{ github.run_number }} --build-name=1.0.${{ github.run_number }} --dart-define=BUILD=${{ github.run_number }} 2>&1 | tee derleme-win.log; exit ${PIPESTATUS[0]}
+
+      - name: Zip yap
+        shell: pwsh
+        run: |
+          Compress-Archive -Path build/windows/x64/runner/Release/* -DestinationPath dartex-ai-windows.zip
+          Get-Item dartex-ai-windows.zip | Select-Object Name, Length
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dartex-ai-windows
+          path: dartex-ai-windows.zip
+
+      - name: Zip dosyasini son surume ekle
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if gh release view son-surum >/dev/null 2>&1; then
+            gh release upload son-surum dartex-ai-windows.zip --clobber
+          else
+            echo "son-surum yok (anahtar eklenmemis olabilir); zip yalnizca artifact olarak kaldi."
+          fi
+
+      - name: Windows hata kaydini yayinla
+        if: failure()
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          { echo "calisma: ${{ github.run_number }} (windows)"; echo "--- pub get"; tail -c 6000 pubget-win.log 2>/dev/null; echo "--- derleme"; tail -c 40000 derleme-win.log 2>/dev/null; } > hata-win.txt || true
+          gh release delete hata-kaydi-windows -y --cleanup-tag || true
+          gh release create hata-kaydi-windows --prerelease --title "Windows hata kaydi" --notes-file hata-win.txt
